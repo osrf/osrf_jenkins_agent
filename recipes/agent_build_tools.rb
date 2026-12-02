@@ -2,10 +2,6 @@
 
 linux_username = node['osrfbuild']['agent']['linux_username']
 
-service 'accounts-daemon' do
-  action :nothing
-end
-
 package 'docker.io'
 
 # Add agent user to the docker group to allow them to build and run docker
@@ -145,67 +141,62 @@ end
 # TODO: assuming :0 here is fragile
 ENV['DISPLAY'] = ':0'
 
-if has_nvidia_support?
-  # lightdm seems to need unity-greeter and remove ubuntu-session to work out-of-the-box
-  # see: https://github.com/osrf/osrf_jenkins_agent/issues/25
-  package 'unity-greeter' do
-    options '--no-install-recommends'
-  end
-  package 'ubuntu-session' do
+# Xorg runs on :0 as a plain systemd service, with no display manager.
+# lightdm needed a greeter (#25), and the unity-greeter "fake window manager"
+# focuses every window mapped on :0, test windows included. When a test
+# destroys its window first, the greeter exits on BadWindow and lightdm stops
+# Xorg under the running build (gazebo-tooling/release-tools#1572).
+%w[lightdm unity-greeter].each do |pkg|
+  package pkg do
     action :purge
   end
 end
 
-
-# lightdm starts an X server on the machine console. Test Kitchen runs in an
-# unprivileged container with no access to the host devices, so X can not
-# start there and lightdm exits. Only enable it in the test environment.
-start_lightdm = !['test'].include?(node.chef_environment)
-
-package "lightdm"
-cookbook_file "/etc/lightdm/xhost.sh" do
-  source "lightdm/xhost.sh"
-  mode "0744"
-  notifies :restart, "service[accounts-daemon]", :delayed # Needs a restart before lightdm
-  notifies :restart, "service[lightdm]", :delayed if start_lightdm
-end
-cookbook_file "/etc/lightdm/lightdm.conf" do
-  source "lightdm/lightdm.conf"
-  action :create_if_missing
-end
-ruby_block "Ensure display-setup-script" do
-  block do
-    lightdm_conf = Chef::Util::FileEdit.new("/etc/lightdm/lightdm.conf")
-    lightdm_conf.search_file_replace_line %r{^display-setup-script=.*},
-      "display-setup-script=/etc/lightdm/xhost.sh"
-    lightdm_conf.insert_line_if_no_match %r{^display-setup-script=.*},
-      "display-setup-script=/etc/lightdm/xhost.sh"
-    lightdm_conf.write_file if lightdm_conf.unwritten_changes?
-  end
-end
-
-# gdm3 will conflict with lightdm and make it not to start
+# gdm3 would start its own display server on the console
 package 'gdm3' do
   only_if { has_nvidia_support? }
   action :purge
 end
 
-# set lightdm as the display manager requires 3 commands
-execute 'set-lightdm-display-manager debconf' do
-  command 'echo set shared/default-x-display-manager lightdm | debconf-communicate'
-  not_if 'grep lightdm /etc/X11/default-display-manager'
+package 'xauth'
+package 'xserver-xorg'
+
+cookbook_file '/etc/X11/xhost.sh' do
+  source 'xorg_xhost.sh'
+  mode '0755'
 end
-execute 'reconfigure-lightdm' do
-  command 'dpkg-reconfigure lightdm'
-  environment ({'DEBIAN_FRONTEND' => 'noninteractive', 'DEBCONF_NONINTERACTIVE_SEEN' => 'true'})
-  not_if 'grep lightdm /etc/X11/default-display-manager'
-end
-execute 'set-lightdm-display-manager-etc' do
-  command 'echo "/usr/sbin/lightdm" > /etc/X11/default-display-manager'
-  not_if 'grep lightdm /etc/X11/default-display-manager'
-end
-service "lightdm" do
-  action start_lightdm ? [:start, :enable] : :enable
+
+# Xorg can not start in the unprivileged Test Kitchen container, which has
+# no access to the host devices. Only enable it in the test environment.
+start_xorg = !['test'].include?(node.chef_environment)
+
+systemd_unit 'xorg.service' do
+  content <<~UNIT
+    [Unit]
+    Description=Xorg on :0 for the GPU builds, without display manager
+    # Same ordering and VT as lightdm
+    After=systemd-user-sessions.service plymouth-quit.service
+    Conflicts=getty@tty7.service
+
+    [Service]
+    RuntimeDirectory=xorg
+    Environment=DISPLAY=:0 XAUTHORITY=/run/xorg/Xauthority
+    # New cookie on every start, for root to run xhost.sh. Build users get
+    # in through the xhost list.
+    ExecStartPre=/bin/sh -c 'xauth -q add :0 . $$(mcookie)'
+    # -noreset: with no client connected, Xorg resets when the last client
+    # disconnects, and the reset clears the xhost list.
+    ExecStart=/usr/lib/xorg/Xorg -core :0 -seat seat0 -auth /run/xorg/Xauthority -nolisten tcp -noreset vt7 -novtswitch
+    ExecStartPost=/etc/X11/xhost.sh
+    Restart=always
+    RestartSec=1
+
+    [Install]
+    # release-tools restarts display-manager.service when :0 is missing
+    Alias=display-manager.service
+    WantedBy=graphical.target
+  UNIT
+  action start_xorg ? [:create, :enable, :start] : [:create, :enable]
 end
 
 
