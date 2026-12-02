@@ -47,13 +47,6 @@ jobs:
           CHEF_LICENSE: accept-no-persist
           CHEF_VERSION: ${{ matrix.chef_version }}
           KITCHEN_LOCAL_YAML: kitchen.yml
-      - name: Print debug output (lightdm)
-        if: failure()
-        run: |
-            set -x
-            KITCHEN_LOCAL_YAML=kitchen.dokken.yml /usr/bin/kitchen exec \
-                ${{ matrix.suite }}-${{ matrix.os }} \
-                -c "cat /var/log/lightdm/lightdm.log"
       - name: Print debug output on failure (X.log)
         if: failure()
         run: |
@@ -61,13 +54,13 @@ jobs:
             KITCHEN_LOCAL_YAML=kitchen.dokken.yml /usr/bin/kitchen exec \
                 ${{ matrix.suite }}-${{ matrix.os }} \
                 -c "cat /var/log/Xorg.0.log"
-      - name: Print debug output on failure (systemctl lightdm status)
+      - name: Print debug output on failure (systemctl xorg status)
         if: failure()
         run: |
             set -x
             KITCHEN_LOCAL_YAML=kitchen.dokken.yml /usr/bin/kitchen exec \
                 ${{ matrix.suite }}-${{ matrix.os }} \
-                -c "journalctl -u lightdm"
+                -c "journalctl -u xorg"
       - name: Print debug output on failure (systemctl jenkins-agent status)
         if: failure()
         run: |
