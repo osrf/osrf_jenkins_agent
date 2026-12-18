@@ -98,6 +98,7 @@ end
 
 directory '/etc/jenkins-agent'
 file '/etc/jenkins-agent/token' do
+  sensitive true
   content agent_jenkins_user['password']
   mode '0640'
   owner 'root'
