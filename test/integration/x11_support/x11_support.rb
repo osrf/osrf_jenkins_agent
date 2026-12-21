@@ -9,12 +9,20 @@ if File.file?('/dev/nvidia0')
   end
 end
 
-control 'lightdm' do
+control 'xorg' do
   impact 'critical'
-  title 'lightdm service should be up and running'
-  describe service('lightdm') do
-      it { should be_enabled }
-      it { should be_installed }
+  title 'Xorg runs as a service, without display manager or greeter'
+  describe service('xorg') do
+    it { should be_installed }
+    it { should be_enabled }
+  end
+  describe file('/etc/systemd/system/display-manager.service') do
+    its('link_path') { should eq '/etc/systemd/system/xorg.service' }
+  end
+  %w[lightdm unity-greeter].each do |pkg|
+    describe package(pkg) do
+      it { should_not be_installed }
+    end
   end
 end
 
